@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "Chart Reader",
+    "slug": "eo-chart-reader",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#10141c",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.chartreader.eo"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "platforms": [
+      "android"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "92a7e5f2-c3a5-40fa-ab08-0f3f26a40215"
+      }
+    },
+    "owner": "ruselportes",
+    "updates": {
+      "url": "https://u.expo.dev/92a7e5f2-c3a5-40fa-ab08-0f3f26a40215"
+    },
+    "ios": {}
+  }
+}
