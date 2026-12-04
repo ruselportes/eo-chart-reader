@@ -55,7 +55,7 @@ class ChartReaderModule : Module() {
       Session.payout = payout
       Session.candleSeconds = candleSeconds
       Session.tradeSeconds = tradeSeconds
-      Session.rule = runCatching { Tracker.Rule.valueOf(rule) }.getOrDefault(Tracker.Rule.MOMENTUM)
+      Session.rule = Session.parseRule(rule)
       Session.save(context)
     }
 

@@ -9,7 +9,8 @@ object Session {
   @Volatile var payout = 0.90
   @Volatile var candleSeconds = 5
   @Volatile var tradeSeconds = 30
-  @Volatile var rule = Tracker.Rule.MOMENTUM
+  /** null = Auto: use whichever rule has the best measured record on this chart. */
+  @Volatile var rule: Tracker.Rule? = null
 
   private const val PREFS = "chart-reader"
 
@@ -20,7 +21,7 @@ object Session {
     payout = p.getFloat("payout", payout.toFloat()).toDouble()
     candleSeconds = p.getInt("candleSeconds", candleSeconds)
     tradeSeconds = p.getInt("tradeSeconds", tradeSeconds)
-    rule = runCatching { Tracker.Rule.valueOf(p.getString("rule", rule.name)!!) }.getOrDefault(Tracker.Rule.MOMENTUM)
+    rule = parseRule(p.getString("rule", "AUTO"))
   }
 
   fun save(ctx: Context) {
@@ -30,12 +31,14 @@ object Session {
       .putFloat("payout", payout.toFloat())
       .putInt("candleSeconds", candleSeconds)
       .putInt("tradeSeconds", tradeSeconds)
-      .putString("rule", rule.name)
+      .putString("rule", rule?.name ?: "AUTO")
       .apply()
   }
 
+  fun parseRule(s: String?): Tracker.Rule? = Tracker.Rule.values().firstOrNull { it.name == s }
+
   fun toMap(): Map<String, Any?> = mapOf(
     "asset" to asset, "stake" to stake, "payout" to payout,
-    "candleSeconds" to candleSeconds, "tradeSeconds" to tradeSeconds, "rule" to rule.name,
+    "candleSeconds" to candleSeconds, "tradeSeconds" to tradeSeconds, "rule" to (rule?.name ?: "AUTO"),
   )
 }

@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Turns a stream of chart readings into one candle history and an honest track record for three simple
@@ -163,6 +164,56 @@ class Tracker(candleSeconds: Int, tradeSeconds: Int, @Volatile var payout: Doubl
       val p = iter.next()
       if (now > p.giveUpAt) { settled.add(Pair(p.tradeId, null)); iter.remove() }
     }
+  }
+
+  /**
+   * The signal to show: among rules with a call now, the one whose measured on-chart record is most convincing
+   * (highest lower bound). Confidence = its measured win rate, with a range. The range is wide enough to allow
+   * for picking the best of three rules (z = 2.39, i.e. 95% split three ways). TAKE only when the whole range is
+   * above break-even and there are at least 30 decided signals; otherwise SKIP.
+   */
+  class Signal(
+    val rule: Rule, val call: Char, val rate: Double?, val low: Double?, val high: Double?, val n: Int,
+    val decision: String, val reason: String,
+  )
+
+  fun bestSignal(only: Rule?): Signal? {
+    // A rule fixed in advance needs the usual 95% range; picking the best of three needs a wider one.
+    val z = if (only != null) 1.96 else 2.39
+    var best: Signal? = null
+    for (rule in Rule.values()) {
+      if (only != null && rule != only) continue
+      val call = calls[rule] ?: continue
+      val r = record(rule)
+      val n = r.wins + r.losses
+      val (lo, hi) = if (n > 0) wilson(r.wins, n, z) else Pair(null, null)
+      val rate = if (n > 0) r.wins.toDouble() / n else null
+      val (decision, reason) = when {
+        n < 30 -> Pair("SKIP", "only $n past signals")
+        lo!! > breakEven -> Pair("TAKE", "whole range above break-even")
+        hi!! < breakEven -> Pair("SKIP", "losing on this chart")
+        else -> Pair("SKIP", "not proven")
+      }
+      val sig = Signal(rule, call, rate, lo, hi, n, decision, reason)
+      val score = lo ?: -1.0
+      if (best == null || score > (best.low ?: -1.0)) best = sig
+    }
+    return best
+  }
+
+  /** Seconds until the forming candle closes (the moment a new signal is decided), or null. */
+  fun secondsToClose(now: Long): Int? {
+    if (formingId == null) return null
+    val left = candleMs - (now - formingStart)
+    return if (left >= 0) ((left + 999) / 1000).toInt() else 0
+  }
+
+  private fun wilson(wins: Int, n: Int, z: Double): Pair<Double, Double> {
+    val p = wins.toDouble() / n
+    val d = 1 + z * z / n
+    val c = (p + z * z / (2 * n)) / d
+    val h = z * sqrt(p * (1 - p) / n + z * z / (4.0 * n * n)) / d
+    return Pair(maxOf(0.0, c - h), minOf(1.0, c + h))
   }
 
   fun record(rule: Rule): Record = records.getValue(rule)

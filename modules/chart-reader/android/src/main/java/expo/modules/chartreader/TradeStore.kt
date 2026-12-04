@@ -100,5 +100,7 @@ object TradeStore {
     "result" to (if (t.isNull("result")) null else t.optString("result")),
     "estimate" to (if (t.isNull("estimate")) null else t.optString("estimate")),
     "profit" to profit(t),
+    "decision" to (if (t.isNull("decision")) null else t.optString("decision", null)),
+    "confidence" to (if (t.isNull("confidence") || !t.has("confidence")) null else t.optDouble("confidence")),
   )
 }

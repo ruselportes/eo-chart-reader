@@ -244,8 +244,16 @@ class CaptureService : Service() {
     "candlesPerTrade" to t.k,
     "recent" to t.lastSeen,
     "notice" to t.notice,
-    "rule" to Session.rule.name,
-    "call" to (t.calls[Session.rule]?.let { if (it == 'U') "up" else "down" }),
+    "rule" to (Session.rule?.name ?: "AUTO"),
+    "call" to t.bestSignal(Session.rule)?.let { if (it.call == 'U') "up" else "down" },
+    "signal" to t.bestSignal(Session.rule)?.let { sg ->
+      mapOf(
+        "rule" to sg.rule.name, "label" to sg.rule.label, "call" to if (sg.call == 'U') "up" else "down",
+        "rate" to sg.rate, "low" to sg.low, "high" to sg.high, "n" to sg.n,
+        "decision" to sg.decision, "reason" to sg.reason,
+      )
+    },
+    "closesIn" to t.secondsToClose(System.currentTimeMillis()),
     "rules" to Tracker.Rule.values().map { rule ->
       val r = t.record(rule)
       mapOf(
@@ -264,7 +272,8 @@ class CaptureService : Service() {
   private fun logTrade(up: Boolean) {
     val now = System.currentTimeMillis()
     val t = tracker
-    val call = t?.calls?.get(Session.rule)
+    val sig = t?.bestSignal(Session.rule)
+    val call = sig?.call
     val trade = JSONObject()
       .put("id", now)
       .put("openedAt", now)
@@ -273,7 +282,9 @@ class CaptureService : Service() {
       .put("stake", Session.stake)
       .put("payout", Session.payout)
       .put("tradeSeconds", Session.tradeSeconds)
-      .put("rule", Session.rule.label)
+      .put("rule", sig?.rule?.label ?: (Session.rule?.label ?: "Auto"))
+      .put("decision", sig?.decision ?: JSONObject.NULL)
+      .put("confidence", sig?.rate ?: JSONObject.NULL)
       .put("ruleCall", call?.let { if (it == 'U') "up" else "down" } ?: JSONObject.NULL)
       .put("result", JSONObject.NULL)
       .put("estimate", JSONObject.NULL)
@@ -300,13 +311,23 @@ class CaptureService : Service() {
     val call = s["call"]
     val sb = StringBuilder()
 
-    val callLine = when {
-      waiting -> "Waiting for an ExpertOption chart"
-      call == "up" -> "CALL  ▲ UP     (${Session.rule.label})"
-      call == "down" -> "CALL  ▼ DOWN   (${Session.rule.label})"
-      else -> "No call now    (${Session.rule.label})"
+    val sig = s["signal"] as? Map<String, Any?>
+    val closesIn = s["closesIn"] as? Int
+    if (waiting) {
+      sb.append("Waiting for an ExpertOption chart")
+    } else if (sig == null || call == null) {
+      sb.append("No signal now")
+      if (closesIn != null) sb.append("  · next in ${closesIn}s")
+    } else {
+      val dir = if (call == "up") "▲ UP" else "▼ DOWN"
+      val rate = sig["rate"] as? Double
+      val conf = if (rate == null) "conf --" else String.format(
+        Locale.US, "conf %.0f%% (%.0f–%.0f%%)", rate * 100, (sig["low"] as Double) * 100, (sig["high"] as Double) * 100,
+      )
+      sb.append(String.format(Locale.US, "%s  %s  %s", sig["decision"], dir, conf))
+      sb.append(String.format(Locale.US, "\n%s · %s · n=%d", sig["label"], sig["reason"], sig["n"] as Int))
+      if (closesIn != null) sb.append(" · next in ${closesIn}s")
     }
-    sb.append(callLine)
     val f = flash
     if (f != null && System.currentTimeMillis() < flashUntil) sb.append("\n").append(f)
     if (today != null) {
@@ -329,6 +350,10 @@ class CaptureService : Service() {
       sb.append("\nTap here to shrink · not advice")
     }
     view.text = sb.toString()
+    (root?.background as? GradientDrawable)?.setStroke(
+      if (sig?.get("decision") == "TAKE") dpx(3f) else dpx(1f),
+      if (sig?.get("decision") == "TAKE") 0xFF3D9BFF.toInt() else 0xFF5A6478.toInt(),
+    )
 
     val c = s["confirm"] as? Map<String, Any?>
     val box = confirmBox ?: return
@@ -346,6 +371,8 @@ class CaptureService : Service() {
       box.visibility = View.VISIBLE
     }
   }
+
+  private fun dpx(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics).toInt()
 
   private fun arrow(call: Any?) = when (call) { "up" -> "▲"; "down" -> "▼"; else -> "–" }
 

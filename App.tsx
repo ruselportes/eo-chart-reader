@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { Alert, AppState, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Updates from 'expo-updates';
-import ChartReader, { Config, Reading, Result, RuleId, Trade } from './modules/chart-reader/src/ChartReaderModule';
+import ChartReader, { Config, Reading, Result, RuleChoice, Trade } from './modules/chart-reader/src/ChartReaderModule';
 import { equityCurve, followKey, groupBy, MIN_TRADES, summarize, VERDICT_TEXT } from './src/stats';
 
 const C = {
@@ -10,18 +10,27 @@ const C = {
   accent: '#3d9bff', warn: '#f0b44c', up: '#22b07d', down: '#e0575b',
 };
 
-const RULES: { id: RuleId; label: string; help: string }[] = [
+const RULES: { id: RuleChoice; label: string; help: string }[] = [
+  { id: 'AUTO', label: 'Auto (best measured)', help: 'Use whichever rule has won most convincingly on this chart so far. The confidence range is widened to allow for picking the best of three.' },
   { id: 'MOMENTUM', label: 'Follow last', help: 'Call the same direction as the last finished candle.' },
   { id: 'REVERSAL', label: 'Fade last', help: 'Call the opposite direction to the last finished candle.' },
   { id: 'STREAK3', label: 'Fade 3-streak', help: 'After three candles of one color, call the opposite. Otherwise no call.' },
 ];
 
-const DEFAULTS: Config = { asset: 'EUR/USD', stake: 100, payout: 0.9, candleSeconds: 5, tradeSeconds: 30, rule: 'MOMENTUM' };
+const DEFAULTS: Config = { asset: 'EUR/USD', stake: 100, payout: 0.9, candleSeconds: 5, tradeSeconds: 30, rule: 'AUTO' };
 
 function num(s: string, fallback: number) {
   const v = Number(s.replace(',', '.'));
   return Number.isFinite(v) && v > 0 ? v : fallback;
 }
+function signalText(r: Reading) {
+  const g = r.signal;
+  if (!g) return 'Reading the chart · no signal now';
+  const conf = g.rate == null ? 'no record yet' :
+    `confidence ${(g.rate * 100).toFixed(0)}% (${((g.low ?? 0) * 100).toFixed(0)}–${((g.high ?? 0) * 100).toFixed(0)}%)`;
+  return `${g.decision} ${g.call === 'up' ? '▲ UP' : '▼ DOWN'} · ${conf} · ${g.label}, ${g.reason}, n=${g.n}`;
+}
+
 const money = (v: number) => (v < 0 ? '-$' : '+$') + Math.abs(v).toFixed(2);
 const pct = (v: number | null) => (v == null ? '–' : (v * 100).toFixed(1) + '%');
 
@@ -171,8 +180,9 @@ function ReaderTab() {
           </Pressable>
         ))}
         <Text style={s.small}>
-          None of these rules is known to beat break-even. Your own record on the "My trades" tab is what tells
-          you whether it is working.
+          Confidence = how often the signal has won on this chart so far, with a range. The panel says TAKE only
+          when the whole range is above break-even after at least 30 signals; otherwise SKIP. Expect SKIP most of
+          the time: that is the honest answer for most charts. Your own record on "My trades" is the final judge.
         </Text>
       </View>
 
@@ -191,7 +201,7 @@ function ReaderTab() {
         {reading && reading.status !== 'stopped' && (
           <Text style={s.p}>
             {reading.status === 'reading'
-              ? `Reading the chart · call: ${reading.call === 'up' ? '▲ UP' : reading.call === 'down' ? '▼ DOWN' : 'none'}`
+              ? signalText(reading)
               : `Waiting: ${reading.message ?? ''}`}
           </Text>
         )}
@@ -237,6 +247,7 @@ function TradesTab() {
   const curve = equityCurve(shown);
   const byFollow = groupBy(shown, followKey);
   const byAsset = groupBy(shown, (t) => t.asset);
+  const byDecision = groupBy(shown, (t) => (t.decision ? `Signal said ${t.decision}` : 'No signal at the time'));
   const newestFirst = [...shown].sort((a, b) => b.openedAt - a.openedAt);
 
   function setResult(t: Trade, r: Result) { R.setResult(t.id, r); load(); }
@@ -310,7 +321,7 @@ function TradesTab() {
         <View style={s.card}>
           <Text style={s.h2}>Breakdown</Text>
           <Text style={s.small}>Did following the call help? Small groups prove nothing either way.</Text>
-          {[...byFollow, ...(byAsset.length > 1 ? byAsset : [])].map((g, i) => (
+          {[...byFollow, ...byDecision, ...(byAsset.length > 1 ? byAsset : [])].map((g, i) => (
             <View key={i + g.key} style={s.row}>
               <Text style={[s.p, { flex: 1, color: C.text }]}>{g.key}</Text>
               <Text style={[s.p, { width: 92 }]}>{g.summary.wins}W {g.summary.losses}L</Text>
@@ -351,7 +362,8 @@ function TradeRow({ t, onResult, onDelete }: { t: Trade; onResult: (r: Result) =
     t.status === 'open' ? 'running…' :
     t.status === 'estimated' ? 'chart estimate: please confirm' :
     t.status === 'unknown' ? 'needs your result' : 'confirmed';
-  const followed = !t.ruleCall ? 'no call' : t.ruleCall === t.direction ? 'followed call' : 'against call';
+  const followed = (!t.ruleCall ? 'no call' : t.ruleCall === t.direction ? 'followed call' : 'against call') +
+    (t.decision ? ` (${t.decision}${t.confidence != null ? ' ' + Math.round(t.confidence * 100) + '%' : ''})` : '');
   return (
     <View style={s.trade}>
       <View style={s.row}>

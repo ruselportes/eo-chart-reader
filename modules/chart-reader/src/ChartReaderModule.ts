@@ -1,6 +1,7 @@
 import { NativeModule, requireOptionalNativeModule } from 'expo';
 
 export type RuleId = 'MOMENTUM' | 'REVERSAL' | 'STREAK3';
+export type RuleChoice = RuleId | 'AUTO';
 export type Call = 'up' | 'down' | null;
 export type Result = 'win' | 'loss' | 'tie';
 
@@ -23,9 +24,25 @@ export type Reading = {
   candlesPerTrade?: number;
   recent?: string;
   notice?: string | null;
-  rule?: RuleId;
+  rule?: RuleChoice;
   call?: Call;
+  /** Seconds until the forming candle closes and the next signal is decided. */
+  closesIn?: number | null;
+  signal?: Signal | null;
   rules?: RuleState[];
+};
+
+/** Confidence is the rule's measured win rate on this chart, with a range; TAKE only if the range clears break-even. */
+export type Signal = {
+  rule: RuleId;
+  label: string;
+  call: 'up' | 'down';
+  rate: number | null;
+  low: number | null;
+  high: number | null;
+  n: number;
+  decision: 'TAKE' | 'SKIP';
+  reason: string;
 };
 
 export type Config = {
@@ -34,7 +51,7 @@ export type Config = {
   payout: number; // 0.9 = 90%
   candleSeconds: number;
   tradeSeconds: number;
-  rule: RuleId;
+  rule: RuleChoice;
 };
 
 export type Trade = {
@@ -52,6 +69,9 @@ export type Trade = {
   result: Result | null;
   estimate: Result | null;
   profit: number;
+  /** The signal's verdict and confidence when you traded (null if there was none). */
+  decision: 'TAKE' | 'SKIP' | null;
+  confidence: number | null;
 };
 
 declare class ChartReaderModule extends NativeModule<{
@@ -62,7 +82,7 @@ declare class ChartReaderModule extends NativeModule<{
   openOverlaySettings(): void;
   isRunning(): boolean;
   getConfig(): Config;
-  configure(asset: string, stake: number, payout: number, candleSeconds: number, tradeSeconds: number, rule: RuleId): void;
+  configure(asset: string, stake: number, payout: number, candleSeconds: number, tradeSeconds: number, rule: RuleChoice): void;
   getTrades(): Trade[];
   setResult(id: number, result: Result | null): void;
   deleteTrade(id: number): void;
