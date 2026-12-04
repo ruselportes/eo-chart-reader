@@ -1,9 +1,13 @@
 import { NativeModule, requireOptionalNativeModule } from 'expo';
 
+export type RuleId = 'MOMENTUM' | 'REVERSAL' | 'STREAK3';
+export type Call = 'up' | 'down' | null;
+export type Result = 'win' | 'loss' | 'tie';
+
 export type RuleState = {
-  id: 'MOMENTUM' | 'REVERSAL' | 'STREAK3';
+  id: RuleId;
   label: string;
-  call: 'up' | 'down' | null;
+  call: Call;
   wins: number;
   losses: number;
   ties: number;
@@ -19,14 +23,52 @@ export type Reading = {
   candlesPerTrade?: number;
   recent?: string;
   notice?: string | null;
+  rule?: RuleId;
+  call?: Call;
   rules?: RuleState[];
 };
 
-declare class ChartReaderModule extends NativeModule<{ onReading: (r: Reading) => void }> {
+export type Config = {
+  asset: string;
+  stake: number;
+  payout: number; // 0.9 = 90%
+  candleSeconds: number;
+  tradeSeconds: number;
+  rule: RuleId;
+};
+
+export type Trade = {
+  id: number;
+  openedAt: number;
+  asset: string;
+  direction: 'up' | 'down';
+  stake: number;
+  payout: number;
+  tradeSeconds: number;
+  rule: string;
+  ruleCall: Call;
+  /** open: running · estimated: read from the chart · confirmed: set by you · unknown: needs your result */
+  status: 'open' | 'estimated' | 'confirmed' | 'unknown';
+  result: Result | null;
+  estimate: Result | null;
+  profit: number;
+};
+
+declare class ChartReaderModule extends NativeModule<{
+  onReading: (r: Reading) => void;
+  onTrades: (e: { version: number }) => void;
+}> {
   canDrawOverlays(): boolean;
   openOverlaySettings(): void;
   isRunning(): boolean;
-  start(candleSeconds: number, tradeSeconds: number, payout: number): Promise<boolean>;
+  getConfig(): Config;
+  configure(asset: string, stake: number, payout: number, candleSeconds: number, tradeSeconds: number, rule: RuleId): void;
+  getTrades(): Trade[];
+  setResult(id: number, result: Result | null): void;
+  deleteTrade(id: number): void;
+  clearTrades(): void;
+  exportCsv(): string;
+  start(): Promise<boolean>;
   stop(): void;
 }
 

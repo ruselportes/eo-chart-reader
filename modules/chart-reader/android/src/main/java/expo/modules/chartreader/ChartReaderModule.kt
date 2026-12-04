@@ -11,21 +11,30 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class ChartReaderModule : Module() {
   private val requestCode = 7342
   private var pending: Promise? = null
-  private var pendingConfig: Triple<Int, Int, Double>? = null
 
   private val context: Context
     get() = appContext.reactContext ?: throw IllegalStateException("No Android context")
 
   override fun definition() = ModuleDefinition {
     Name("ChartReader")
-    Events("onReading")
+    Events("onReading", "onTrades")
 
-    OnCreate { CaptureService.listener = { state -> sendEvent("onReading", state) } }
-    OnDestroy { CaptureService.listener = null }
+    OnCreate {
+      CaptureService.listener = { state -> sendEvent("onReading", state) }
+      TradeStore.onChange = { sendEvent("onTrades", mapOf("version" to TradeStore.version)) }
+      appContext.reactContext?.let { Session.load(it) }
+    }
+    OnDestroy {
+      CaptureService.listener = null
+      TradeStore.onChange = null
+    }
 
     Function("canDrawOverlays") { Settings.canDrawOverlays(context) }
 
@@ -37,8 +46,45 @@ class ChartReaderModule : Module() {
 
     Function("isRunning") { CaptureService.running }
 
+    Function("getConfig") { Session.load(context); Session.toMap() }
+
+    // Takes effect at once for new trades; candle and trade length apply from the next start.
+    Function("configure") { asset: String, stake: Double, payout: Double, candleSeconds: Int, tradeSeconds: Int, rule: String ->
+      Session.asset = asset.trim().ifEmpty { "Unknown" }
+      Session.stake = stake
+      Session.payout = payout
+      Session.candleSeconds = candleSeconds
+      Session.tradeSeconds = tradeSeconds
+      Session.rule = runCatching { Tracker.Rule.valueOf(rule) }.getOrDefault(Tracker.Rule.MOMENTUM)
+      Session.save(context)
+    }
+
+    Function("getTrades") { TradeStore.all(context).map { TradeStore.toMap(it) } }
+
+    Function("setResult") { id: Double, result: String? ->
+      TradeStore.setResult(context, id.toLong(), result?.takeIf { it == "win" || it == "loss" || it == "tie" })
+    }
+
+    Function("deleteTrade") { id: Double -> TradeStore.delete(context, id.toLong()) }
+
+    Function("clearTrades") { TradeStore.clear(context) }
+
+    Function("exportCsv") {
+      val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+      val rows = TradeStore.all(context).map { t ->
+        listOf(
+          fmt.format(Date(t.getLong("openedAt"))), t.optString("asset"), t.optString("direction"),
+          t.optDouble("stake").toString(), t.optDouble("payout").toString(), t.optInt("tradeSeconds").toString(),
+          t.optString("rule"), if (t.isNull("ruleCall")) "" else t.optString("ruleCall"),
+          if (t.isNull("result")) "" else t.optString("result"), t.optString("status"),
+          String.format(Locale.US, "%.2f", TradeStore.profit(t)),
+        ).joinToString(",") { v -> if (v.contains(',') || v.contains('"')) "\"" + v.replace("\"", "\"\"") + "\"" else v }
+      }
+      (listOf("time,asset,direction,stake,payout,trade_seconds,rule,rule_call,result,status,profit") + rows).joinToString("\n")
+    }
+
     // Asks Android for screen-capture consent, then starts the reader. Resolves false if the user says no.
-    AsyncFunction("start") { candleSeconds: Int, tradeSeconds: Int, payout: Double, promise: Promise ->
+    AsyncFunction("start") { promise: Promise ->
       val activity = appContext.currentActivity
       if (activity == null) {
         promise.reject("E_NO_ACTIVITY", "The app is not in the foreground", null)
@@ -50,7 +96,6 @@ class ChartReaderModule : Module() {
       }
       pending?.resolve(false)
       pending = promise
-      pendingConfig = Triple(candleSeconds, tradeSeconds, payout)
       val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
       activity.startActivityForResult(mpm.createScreenCaptureIntent(), requestCode)
     }.runOnQueue(Queues.MAIN)
@@ -66,7 +111,6 @@ class ChartReaderModule : Module() {
       val promise = pending ?: return@OnActivityResult
       pending = null
       val data = payload.data
-      val config = pendingConfig ?: Triple(5, 30, 0.90)
       if (payload.resultCode != Activity.RESULT_OK || data == null) {
         promise.resolve(false)
         return@OnActivityResult
@@ -74,9 +118,6 @@ class ChartReaderModule : Module() {
       val intent = Intent(context, CaptureService::class.java)
         .putExtra(CaptureService.EXTRA_CODE, payload.resultCode)
         .putExtra(CaptureService.EXTRA_DATA, data)
-        .putExtra(CaptureService.EXTRA_CANDLE, config.first)
-        .putExtra(CaptureService.EXTRA_TRADE, config.second)
-        .putExtra(CaptureService.EXTRA_PAYOUT, config.third)
       try {
         if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
         promise.resolve(true)

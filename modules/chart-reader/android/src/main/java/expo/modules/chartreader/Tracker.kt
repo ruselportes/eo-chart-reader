@@ -10,10 +10,10 @@ import kotlin.math.roundToInt
  * rules. A trade is decided at the close of a finished candle and settles k candles later, where
  * k = trade length / candle length. One trade at a time per rule. Ties (no visible move) refund the stake.
  */
-class Tracker(candleSeconds: Int, tradeSeconds: Int, val payout: Double) {
+class Tracker(candleSeconds: Int, tradeSeconds: Int, @Volatile var payout: Double) {
   val candleMs = candleSeconds * 1000L
   val k = maxOf(1, (tradeSeconds.toDouble() / candleSeconds).roundToInt())
-  val breakEven = 1.0 / (1.0 + payout)
+  val breakEven get() = 1.0 / (1.0 + payout)
 
   enum class Rule(val label: String) { MOMENTUM("Follow last"), REVERSAL("Fade last"), STREAK3("Fade 3-streak") }
 
@@ -29,9 +29,31 @@ class Tracker(candleSeconds: Int, tradeSeconds: Int, val payout: Double) {
   var calls: Map<Rule, Char?> = emptyMap(); private set
   var lastSeen: String = ""; private set
 
+  // ---- the user's own trades, settled from the chart ----
+  /** Id of the candle that is forming now, and when it appeared (to place a tap inside it). */
+  var formingId: Long? = null; private set
+  private var formingStart = 0L
+  private class Pending(val tradeId: Long, val entryRef: Long, val up: Boolean, val giveUpAt: Long)
+  private val pending = ArrayList<Pending>()
+  /** (trade id, "win" / "loss" / "tie", or null when the chart could not settle it). Drained by the service. */
+  val settled = ArrayList<Pair<Long, String?>>()
+
+  /**
+   * Register a trade placed now. The entry price is taken as the close nearest the tap: the previous candle's
+   * close early in the forming candle, the forming candle's own close late in it. The exit is k candles later.
+   */
+  fun openTrade(tradeId: Long, up: Boolean, now: Long): Boolean {
+    val f = formingId ?: return false
+    val ref = if (now - formingStart < candleMs / 2) f - 1 else f
+    pending.add(Pending(tradeId, ref, up, now + (k + 3) * candleMs + 30_000))
+    return true
+  }
+
   fun reset(reason: String?) {
     colors.clear(); records.values.forEach { it.wins = 0; it.losses = 0; it.ties = 0; it.entries.clear() }
     lastId = null; misses = 0; notice = reason; noticeAt = System.currentTimeMillis(); calls = emptyMap()
+    pending.forEach { settled.add(Pair(it.tradeId, null)) }
+    pending.clear(); formingId = null
   }
 
   /** Feed one chart reading. The last slot is the candle still forming, so it is never scored. */
@@ -71,6 +93,7 @@ class Tracker(candleSeconds: Int, tradeSeconds: Int, val payout: Double) {
     }
     misses = 0
     lastId = base + n - 1
+    if (formingId != base + n - 1) { formingId = base + n - 1; formingStart = now }
     lastTime = now
     if (notice != null && now - noticeAt > 8_000) notice = null
 
@@ -95,6 +118,25 @@ class Tracker(candleSeconds: Int, tradeSeconds: Int, val payout: Double) {
       }
     }
     calls = Rule.values().associateWith { signal(it, slots, last) }
+
+    // Settle the user's trades once entry and exit candles are both finished and visible in one frame.
+    val iter = pending.iterator()
+    while (iter.hasNext()) {
+      val p = iter.next()
+      val j1 = (p.entryRef - base).toInt()
+      val j2 = j1 + k
+      if (j1 >= 0 && j2 <= last && slots[j1].color != null && slots[j2].color != null) {
+        val dy = slots[j2].close - slots[j1].close
+        val result = when {
+          abs(dy) <= 1 -> "tie"
+          (dy < 0) == p.up -> "win"
+          else -> "loss"
+        }
+        settled.add(Pair(p.tradeId, result)); iter.remove()
+      } else if (now > p.giveUpAt) {
+        settled.add(Pair(p.tradeId, null)); iter.remove()
+      }
+    }
     lastSeen = slots.subList(maxOf(0, n - 1 - 8), n - 1).joinToString("") {
       when (it.color) { 'G' -> "▲"; 'R' -> "▼"; else -> "·" }
     }
@@ -111,6 +153,15 @@ class Tracker(candleSeconds: Int, tradeSeconds: Int, val payout: Double) {
         val a = s[i - 1].color; val b = s[i - 2].color
         if (a == c && b == c) (if (c == 'G') 'D' else 'U') else null
       }
+    }
+  }
+
+  /** Called when no chart is visible: trades that waited too long can no longer be settled from the chart. */
+  fun expire(now: Long) {
+    val iter = pending.iterator()
+    while (iter.hasNext()) {
+      val p = iter.next()
+      if (now > p.giveUpAt) { settled.add(Pair(p.tradeId, null)); iter.remove() }
     }
   }
 

@@ -1,12 +1,25 @@
 # Chart Reader
 
-An Android app that floats a small panel over the ExpertOption app. Once a second it reads the candles on the screen and keeps a running track record of three simple trading rules. It compares each rule with the win rate you need to break even.
+An Android app that floats a small panel over the ExpertOption app. Once a second it reads the candles on the screen and shows a call (UP or DOWN) from the rule you choose. **You place the trade yourself in ExpertOption**, then tap the panel to record it. The app settles each trade from the chart, asks you to confirm the result, and tracks your profit and loss. It tells you honestly whether you are beating the break-even win rate.
 
 Everything runs on the phone. No screenshots, prices or results are sent anywhere.
 
 > **Not financial advice.** In fixed-time trading the broker takes the other side of every trade, and a win pays less than a loss costs. At a 90% payout you must win **52.6%** of trades just to break even. Most rules never beat that. This app exists to show you whether one does, honestly. It is not a signal service.
 
 ## What it does
+
+- **Gives a call.** The panel shows ▲ UP or ▼ DOWN from the rule you picked, or "No call".
+- **Records your trades.** After you place a trade in ExpertOption, tap **▲ I took UP** or **▼ I took DOWN** on the panel. The trade is saved with the asset, amount, payout, trade length, and whether you followed the call.
+- **Settles them.** When the trade's time is up, the app compares the price at entry and at expiry on the chart and fills in a *chart estimate*. The panel then asks **Won / Lost / Tie**; your answer is final. Check it against ExpertOption's trade history, which is the real result.
+- **Shows whether it's profitable.** The *My trades* tab shows:
+  - profit or loss, win rate against break-even, and an honest verdict (needs 30+ trades);
+  - a running-profit chart;
+  - a breakdown: followed the call, went against it, or no call, and by asset;
+  - every trade, which you can correct or delete, and a CSV export.
+
+  Trades are kept on the phone across restarts.
+
+How the reader works:
 
 - **Reads the chart.** It finds the green and red candle bodies on screen, works out their spacing, and reads each candle's color and close. A candle it can't see clearly is marked unknown and skipped; it never guesses. It handles zooming in and out, and ignores screens that are not a chart.
 - **Builds a history.** Readings from one second to the next are matched up, so the record grows as the chart moves. If you switch asset or scroll back, it notices and starts a fresh record.
@@ -27,13 +40,15 @@ Everything runs on the phone. No screenshots, prices or results are sent anywher
 
 1. Install the APK (see **Building** below) and open **Chart Reader**.
 2. Tap **Open setting** and allow *Display over other apps*.
-3. Match ExpertOption's settings: candle length (default 5 s), trade length (default 30 s) and payout (default 90%).
-4. Tap **Start reader**. When Android asks to share your screen, choose the entire screen or ExpertOption. Then switch to ExpertOption.
+3. Enter what you use in ExpertOption: asset, investment, payout, trade length (default 30 s) and candle length (default 5 s). Update them whenever you change them in ExpertOption, so every trade is recorded correctly.
+4. Pick the rule that gives the call.
+5. Tap **Start reader**. When Android asks to share your screen, choose the entire screen or ExpertOption. Then switch to ExpertOption.
+6. For each trade: place it in ExpertOption, then tap **I took UP** or **I took DOWN** on the panel. When it finishes, answer **Won / Lost / Tie**.
 
 To control the floating panel:
-- **Tap** it to shrink or expand it.
-- **Drag** it to move it.
-- **Long-press** it to restart the record.
+- **Tap** the text to shrink or expand it.
+- **Drag** the text to move it.
+- **Long-press** the text to restart the rules' on-chart record. Your trades are kept.
 
 Stop the reader from the app or from the notification.
 
@@ -60,7 +75,8 @@ Wherever results were checked against the real colors, none were read as the wro
 - **No Expo Go.** The reader uses custom native code, so it runs only in the built APK.
 - **No access to ExpertOption.** The app reads pixels, not ExpertOption's data. It can't see the asset name or exact prices, so trades are scored on the candles' screen positions.
 - **Weak rules.** The three rules are deliberately simple. A short good run proves nothing; check the trade count and the verdict.
-- **New for every session.** The record is kept only while the reader is running.
+- **Estimates can be wrong.** The chart estimate places your entry at the nearest candle close, not the exact moment you tapped. Close calls can come out wrong, so confirm each result.
+- **New for every session.** The rules' on-chart record restarts each session; your own trades are kept.
 
 ## Building
 
@@ -96,7 +112,8 @@ npx expo-doctor
 ## Project layout
 
 ```
-App.tsx                         Settings, start/stop, live track record, update check
+App.tsx                         Reader tab (settings, rule, start/stop, updates) and My trades tab
+src/stats.ts                    Profit, win rate, break-even, binomial test, running profit, breakdowns
 app.json, eas.json              Expo and EAS config (APK on the "preview" channel)
 modules/chart-reader/
   src/ChartReaderModule.ts      JavaScript bindings and types
@@ -104,7 +121,9 @@ modules/chart-reader/
     AndroidManifest.xml         Permissions and the foreground service
     java/expo/modules/chartreader/
       ChartReaderModule.kt      Overlay permission, screen-capture consent, start/stop
-      CaptureService.kt         Foreground service: capture once a second, floating panel
+      CaptureService.kt         Foreground service: capture once a second; panel with call and trade buttons
       Detector.kt               Finds candles: colors, spacing, body positions
-      Tracker.kt                Joins readings into a history; scores the rules; binomial test
+      Tracker.kt                Joins readings into a history; scores the rules; settles your trades
+      TradeStore.kt             Your trades, saved as JSON in the app's private storage
+      Session.kt                Asset, investment, payout, lengths and rule (saved settings)
 ```
