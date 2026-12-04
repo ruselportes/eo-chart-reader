@@ -1,16 +1,16 @@
 # Chart Reader
 
-An Android app that floats a small panel over the ExpertOption app. Once a second it reads the candles on the screen and shows a call (UP or DOWN) from the rule you choose. **You place the trade yourself in ExpertOption**, then tap the panel to record it. The app settles each trade from the chart, asks you to confirm the result, and tracks your profit and loss. It tells you honestly whether you are beating the break-even win rate.
+An Android app that floats a small panel over the ExpertOption app. Once a second it reads the candles on the screen and shows a call (UP or DOWN) from the rule you choose. **You place the trade yourself in ExpertOption**; the app sees it on the screen and records it, reads the result when it closes, and tracks your profit and loss. It tells you honestly whether you are beating the break-even win rate.
 
-Everything runs on the phone. No screenshots, prices or results are sent anywhere.
+Screen images, prices and your trades stay on the phone. To read the balance and trade results the app uses Google's ML Kit text recognition, which runs on the device; ML Kit may send Google anonymous usage statistics (not images or text).
 
 > **Not financial advice.** In fixed-time trading the broker takes the other side of every trade, and a win pays less than a loss costs. At a 90% payout you must win **52.6%** of trades just to break even. Most rules never beat that. This app exists to show you whether one does, honestly. It is not a signal service.
 
 ## What it does
 
 - **Gives a call.** The panel shows ▲ UP or ▼ DOWN from the rule you picked, or "No call".
-- **Records your trades.** After you place a trade in ExpertOption, tap **▲ I took UP** or **▼ I took DOWN** on the panel. The trade is saved with the asset, amount, payout, trade length, and whether you followed the call.
-- **Settles them.** When the trade's time is up, the app compares the price at entry and at expiry on the chart and fills in a *chart estimate*. The panel then asks **Won / Lost / Tie**; your answer is final. Check it against ExpertOption's trade history, which is the real result.
+- **Records your trades automatically.** When you tap BUY or SELL in ExpertOption, the app sees your trade's label appear on the chart (green = UP, red = DOWN, with the open-trade badge at the top right) and reads the stake from the balance drop. The trade is saved with the asset, payout, trade length, and the signal at that moment. The panel's **+ log** buttons are a backup if a trade is missed.
+- **Reads the result.** When the trade closes, ExpertOption shows a box with the amount paid back (`+$0.00` is a loss, the stake is a tie, more is a win). The app reads it, so the result is ExpertOption's own. If it can't read the box, it falls back to a chart estimate and the panel asks **Won / Lost / Tie**.
 - **Shows whether it's profitable.** The *My trades* tab shows:
   - profit or loss, win rate against break-even, and an honest verdict (needs 30+ trades);
   - a running-profit chart;
@@ -43,7 +43,7 @@ How the reader works:
 3. Enter what you use in ExpertOption: asset, investment, payout, trade length (default 30 s) and candle length (default 5 s). Update them whenever you change them in ExpertOption, so every trade is recorded correctly.
 4. Pick the rule that gives the call.
 5. Tap **Start reader**. When Android asks to share your screen, choose the entire screen or ExpertOption. Then switch to ExpertOption.
-6. For each trade: place it in ExpertOption, then tap **I took UP** or **I took DOWN** on the panel. When it finishes, answer **Won / Lost / Tie**.
+6. Trade in ExpertOption as usual. Each trade and its result appear on the panel and under *My trades*. Keep the panel away from the newest candles and your trade labels so it doesn't hide them.
 
 To control the floating panel:
 - **Tap** the text to shrink or expand it.
@@ -121,7 +121,8 @@ modules/chart-reader/
     AndroidManifest.xml         Permissions and the foreground service
     java/expo/modules/chartreader/
       ChartReaderModule.kt      Overlay permission, screen-capture consent, start/stop
-      CaptureService.kt         Foreground service: capture once a second; panel with call and trade buttons
+      CaptureService.kt         Foreground service: capture once a second; the floating panel
+      ExecWatcher.kt            Sees your trades and results on screen; reads balance and result boxes (ML Kit)
       Detector.kt               Finds candles: colors, spacing, body positions
       Tracker.kt                Joins readings into a history; scores the rules; settles your trades
       TradeStore.kt             Your trades, saved as JSON in the app's private storage

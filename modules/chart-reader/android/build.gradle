@@ -16,3 +16,8 @@ android {
     abortOnError false
   }
 }
+
+dependencies {
+  // On-device text recognition (bundled Latin model) for the balance and trade results.
+  implementation 'com.google.mlkit:text-recognition:16.0.1'
+}

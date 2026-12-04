@@ -65,12 +65,15 @@ class CaptureService : Service() {
   private var display: VirtualDisplay? = null
   private var reader: ImageReader? = null
   private var tracker: Tracker? = null
+  private var exec: ExecWatcher? = null
   private var buffer: IntArray? = null
   private var lastState: Map<String, Any?> = emptyMap()
 
   // panel views (main thread only)
   private var root: LinearLayout? = null
   private var info: TextView? = null
+  private var headline: TextView? = null
+  private var buttonsRow: View? = null
   private var confirmBox: LinearLayout? = null
   private var confirmText: TextView? = null
   private var confirmId: Long? = null
@@ -105,6 +108,10 @@ class CaptureService : Service() {
     projection = proj
 
     tracker = Tracker(Session.candleSeconds, Session.tradeSeconds, Session.payout)
+    exec = ExecWatcher(
+      onOpen = { up, stake, at -> recordTrade(up, stake, at, "screen") },
+      onResult = { id, result, returned -> recordResult(id, result, returned) },
+    )
 
     val thread = HandlerThread("chart-reader").also { it.start() }
     worker = thread
@@ -165,8 +172,8 @@ class CaptureService : Service() {
         val ps = plane.pixelStride
         val rs = plane.rowStride
         pixels = buffer?.takeIf { it.size == w * h } ?: IntArray(w * h).also { buffer = it }
-        // Only the chart band is read by the detector.
-        for (y in (h * 0.17).toInt() until minOf(h, (h * 0.80).toInt() + 1)) {
+        // The detectors read the top bar (balance, open-trade badge) and the chart band.
+        for (y in (h * 0.04).toInt() until minOf(h, (h * 0.80).toInt() + 1)) {
           var off = y * rs
           val row = y * w
           for (x in 0 until w) {
@@ -180,11 +187,21 @@ class CaptureService : Service() {
       } finally {
         image.close()
       }
-      state = when (val reading = Detector.read(pixels, w, h)) {
+      val reading = Detector.read(pixels, w, h)
+      state = when (reading) {
         is Reading.NotChart -> { t.expire(now); mapOf("status" to "waiting", "message" to reading.reason) }
         is Reading.Chart -> {
           t.feed(reading.slots, now)
           mapOf("status" to "reading", "candles" to reading.slots.size)
+        }
+      }
+      // Your own trades: only on the chart screen, where ExpertOption draws them.
+      val onChartScreen = reading is Reading.Chart || (reading as Reading.NotChart).reason != "not on a chart screen"
+      if (onChartScreen) {
+        try {
+          exec?.step(ExecScan.scan(pixels, w, h), pixels, w, h, now, Session.tradeSeconds)
+        } catch (e: Exception) {
+          // Never let trade reading stop the chart reader.
         }
       }
     } else {
@@ -268,9 +285,19 @@ class CaptureService : Service() {
     },
   )
 
-  /** Log the trade the user just placed in ExpertOption. Worker thread. */
+  /** The user tapped "I took UP/DOWN". Worker thread. */
   private fun logTrade(up: Boolean) {
     val now = System.currentTimeMillis()
+    if (exec?.hasRecent(up, now) == true) {
+      main.post { flash = "Already recorded from the screen"; flashUntil = System.currentTimeMillis() + 4000; render(lastState) }
+      return
+    }
+    val id = recordTrade(up, null, now, "manual") ?: return
+    exec?.addManual(id, up, now, Session.stake)
+  }
+
+  /** Save a trade (from the screen or a tap). Returns its id. Worker thread. */
+  private fun recordTrade(up: Boolean, readStake: Double?, now: Long, source: String): Long? {
     val t = tracker
     val sig = t?.bestSignal(Session.rule)
     val call = sig?.call
@@ -279,7 +306,8 @@ class CaptureService : Service() {
       .put("openedAt", now)
       .put("asset", Session.asset)
       .put("direction", if (up) "up" else "down")
-      .put("stake", Session.stake)
+      .put("stake", readStake ?: Session.stake)
+      .put("source", source)
       .put("payout", Session.payout)
       .put("tradeSeconds", Session.tradeSeconds)
       .put("rule", sig?.rule?.label ?: (Session.rule?.label ?: "Auto"))
@@ -293,10 +321,30 @@ class CaptureService : Service() {
     trade.put("status", if (tracked) "open" else "unknown")
     TradeStore.add(this, trade)
     val msg = String.format(
-      Locale.US, "Logged %s %s  $%.0f on %s%s", if (up) "▲" else "▼", if (up) "UP" else "DOWN",
-      Session.stake, Session.asset, if (tracked) "" else " (set result later)",
+      Locale.US, "%s %s %s  $%.2f on %s", if (source == "screen") "Saw your" else "Logged", if (up) "▲" else "▼",
+      if (up) "UP" else "DOWN", readStake ?: Session.stake, Session.asset,
     )
-    main.post { flash = msg; flashUntil = System.currentTimeMillis() + 4000; render(lastState) }
+    main.post { flash = msg; flashUntil = System.currentTimeMillis() + 5000; render(lastState) }
+    return now
+  }
+
+  /** ExpertOption showed the trade's result: that is the real outcome. Worker thread. */
+  private fun recordResult(id: Long, result: String, returned: Double) {
+    TradeStore.update(this, id) { tr ->
+      tr.put("result", result)
+      tr.put("status", "confirmed")
+      tr.put("resultSource", "screen")
+      tr.put("returned", returned)
+      val stake = tr.optDouble("stake")
+      // A win shows stake + profit: that gives the real payout of this trade.
+      if (result == "win" && stake > 0) tr.put("payout", Math.round((returned / stake - 1) * 1000) / 1000.0)
+    }
+    val msg = when (result) {
+      "win" -> String.format(Locale.US, "Result: WIN  (+$%.2f back)", returned)
+      "tie" -> "Result: TIE (stake back)"
+      else -> "Result: LOSS"
+    }
+    main.post { flash = msg; flashUntil = System.currentTimeMillis() + 5000; render(lastState) }
   }
 
   private fun money(v: Double) = (if (v < 0) "-$" else "+$") + String.format(Locale.US, "%.2f", abs(v))
@@ -313,23 +361,33 @@ class CaptureService : Service() {
 
     val sig = s["signal"] as? Map<String, Any?>
     val closesIn = s["closesIn"] as? Int
+    val next = if (closesIn != null) "next in ${closesIn}s" else ""
+    // Headline: what to do now, big. Details below in small type.
+    headline?.text = when {
+      waiting -> "Waiting for chart…"
+      sig == null || call == null -> "No signal"
+      else -> {
+        val rate = sig["rate"] as? Double
+        String.format(
+          Locale.US, "%s  %s  %s", sig["decision"], if (call == "up") "▲ UP" else "▼ DOWN",
+          if (rate == null) "" else String.format(Locale.US, "%.0f%%", rate * 100),
+        ).trim()
+      }
+    }
     if (waiting) {
-      sb.append("Waiting for an ExpertOption chart")
+      sb.append("Open an ExpertOption chart")
     } else if (sig == null || call == null) {
-      sb.append("No signal now")
-      if (closesIn != null) sb.append("  · next in ${closesIn}s")
+      sb.append("Rule has no call on this candle · ").append(next)
     } else {
-      val dir = if (call == "up") "▲ UP" else "▼ DOWN"
       val rate = sig["rate"] as? Double
-      val conf = if (rate == null) "conf --" else String.format(
-        Locale.US, "conf %.0f%% (%.0f–%.0f%%)", rate * 100, (sig["low"] as Double) * 100, (sig["high"] as Double) * 100,
-      )
-      sb.append(String.format(Locale.US, "%s  %s  %s", sig["decision"], dir, conf))
-      sb.append(String.format(Locale.US, "\n%s · %s · n=%d", sig["label"], sig["reason"], sig["n"] as Int))
-      if (closesIn != null) sb.append(" · next in ${closesIn}s")
+      if (rate != null) sb.append(String.format(
+        Locale.US, "Likely %.0f–%.0f%% · need %.1f%%\n", (sig["low"] as Double) * 100, (sig["high"] as Double) * 100, be * 100,
+      ))
+      sb.append(String.format(Locale.US, "%s · %s · n=%d", sig["label"], sig["reason"], sig["n"] as Int))
+      if (next.isNotEmpty()) sb.append(" · ").append(next)
     }
     val f = flash
-    if (f != null && System.currentTimeMillis() < flashUntil) sb.append("\n").append(f)
+    if (f != null && System.currentTimeMillis() < flashUntil) sb.append("\n» ").append(f)
     if (today != null) {
       val w = today["wins"] as Int; val l = today["losses"] as Int; val ti = today["ties"] as Int
       val rate = if (w + l > 0) String.format(Locale.US, " %.0f%%", 100.0 * w / (w + l)) else ""
@@ -347,9 +405,10 @@ class CaptureService : Service() {
         val rate = if (w + l > 0) String.format(Locale.US, "%.0f%%", 100.0 * w / (w + l)) else "--"
         sb.append(String.format(Locale.US, "\n%s %-13s %3dW %3dL %4s %s", arrow(r["call"]), r["label"], w, l, rate, r["verdict"]))
       }
-      sb.append("\nTap here to shrink · not advice")
+      sb.append("\nYour trades are recorded automatically.\nTap to shrink · drag to move · not advice")
     }
     view.text = sb.toString()
+    buttonsRow?.visibility = if (expanded) View.VISIBLE else View.GONE
     (root?.background as? GradientDrawable)?.setStroke(
       if (sig?.get("decision") == "TAKE") dpx(3f) else dpx(1f),
       if (sig?.get("decision") == "TAKE") 0xFF3D9BFF.toInt() else 0xFF5A6478.toInt(),
@@ -404,9 +463,22 @@ class CaptureService : Service() {
       })
     }
 
-    val infoView = label(11f).apply { text = "Chart reader starting…" }
-    val upBtn = button("▲ I took UP") { workHandler?.post { logTrade(true) } }
-    val downBtn = button("▼ I took DOWN") { workHandler?.post { logTrade(false) } }
+    val infoView = label(11f).apply { text = "Chart reader starting…"; setTextColor(0xFFC9D0DC.toInt()) }
+    val headView = TextView(this).apply {
+      setTextColor(0xFFFFFFFF.toInt())
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+      typeface = Typeface.DEFAULT_BOLD
+      text = "Starting…"
+    }
+    val header = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      addView(headView)
+      addView(infoView)
+    }
+    // Backup for when the screen reading misses a trade.
+    val upBtn = button("+ log ▲ UP") { workHandler?.post { logTrade(true) } }
+    val downBtn = button("+ log ▼ DOWN") { workHandler?.post { logTrade(false) } }
+    val btnRow = row(upBtn, downBtn)
     val cText = label(11f)
     fun answer(result: String) {
       val id = confirmId ?: return
@@ -428,8 +500,8 @@ class CaptureService : Service() {
         setColor(0xEE202633.toInt())
         setStroke(dp(1f), 0xFF5A6478.toInt())
       }
-      addView(infoView)
-      addView(row(upBtn, downBtn))
+      addView(header)
+      addView(btnRow)
       addView(cBox)
     }
 
@@ -447,7 +519,7 @@ class CaptureService : Service() {
       flash = "Rules' record restarted (your trades are kept)"; flashUntil = System.currentTimeMillis() + 4000
       render(lastState)
     }
-    infoView.setOnTouchListener { _, e ->
+    header.setOnTouchListener { _, e ->
       when (e.action) {
         MotionEvent.ACTION_DOWN -> {
           downX = e.rawX; downY = e.rawY; startX = params.x; startY = params.y
@@ -476,6 +548,8 @@ class CaptureService : Service() {
     wm.addView(panel, params)
     root = panel
     info = infoView
+    headline = headView
+    buttonsRow = btnRow
     confirmBox = cBox
     confirmText = cText
   }
@@ -493,7 +567,7 @@ class CaptureService : Service() {
     val notification = builder
       .setSmallIcon(android.R.drawable.ic_menu_view)
       .setContentTitle("Chart reader is on")
-      .setContentText("Reading the screen once a second. Nothing leaves the phone.")
+      .setContentText("Reading the screen once a second. Screen images stay on the phone.")
       .setOngoing(true)
       .addAction(Notification.Action.Builder(null, "Stop", stop).build())
       .build()
@@ -508,7 +582,7 @@ class CaptureService : Service() {
     running = false
     main.removeCallbacksAndMessages(null)
     root?.let { v -> try { (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v) } catch (_: Exception) {} }
-    root = null; info = null; confirmBox = null; confirmText = null
+    root = null; info = null; headline = null; buttonsRow = null; confirmBox = null; confirmText = null
     display?.release(); display = null
     reader?.close(); reader = null
     projection?.stop(); projection = null

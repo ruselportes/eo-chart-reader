@@ -195,7 +195,8 @@ function ReaderTab({ reading, running, setRunning }: { reading: Reading | null; 
         <View style={{ gap: 8 }}>
           <Btn label="Start reader" big disabled={!overlayOk} onPress={start} />
           <Text style={[u.small, { textAlign: 'center' }]}>
-            Android asks to share your screen: choose "Entire screen", then open ExpertOption.
+            Android asks to share your screen: choose "Entire screen", then open ExpertOption. Trade there as usual:
+            your trades and results are read from the screen.
           </Text>
         </View>
       )}
@@ -470,8 +471,8 @@ function TradesTab() {
         </View>
         {newestFirst.length === 0 ? (
           <Text style={u.p}>
-            None yet. Start the reader, place a trade in ExpertOption, then tap "I took UP" or "I took DOWN" on the
-            floating panel.
+            None yet. Start the reader and trade in ExpertOption as usual: your trades and their results are read
+            from the screen and appear here.
           </Text>
         ) : (
           newestFirst.map((t) => <TradeRow key={t.id} t={t} onResult={(r) => setResult(t, r)} onDelete={() => remove(t)} />)
@@ -509,7 +510,7 @@ function TradeRow({ t, onResult, onDelete, compact }: { t: Trade; onResult: (r: 
     t.status === 'open' ? 'Running…' :
     t.status === 'estimated' ? `Chart says ${t.result?.toUpperCase()}` :
     t.status === 'unknown' ? 'Result needed' :
-    t.result === 'win' ? 'Won' : t.result === 'loss' ? 'Lost' : 'Tie';
+    (t.result === 'win' ? 'Won' : t.result === 'loss' ? 'Lost' : 'Tie') + (t.resultSource === 'screen' ? ' · read from ExpertOption' : '');
   const followed = !t.ruleCall ? 'no signal' : t.ruleCall === t.direction ? 'followed signal' : 'against signal';
   const time = new Date(t.openedAt);
   return (
@@ -527,7 +528,7 @@ function TradeRow({ t, onResult, onDelete, compact }: { t: Trade; onResult: (r: 
           </Text>
         </View>
         <Text style={u.tiny}>
-          {time.toLocaleDateString()} {time.toLocaleTimeString()} · ${t.stake} · {Math.round(t.payout * 100)}% · {t.tradeSeconds}s
+          {time.toLocaleDateString()} {time.toLocaleTimeString()} · {t.source === 'manual' ? 'logged by hand · ' : ''}${t.stake} · {Math.round(t.payout * 100)}% · {t.tradeSeconds}s
           {compact ? '' : ` · ${followed}${t.decision ? ` (${t.decision}${t.confidence != null ? ' ' + Math.round(t.confidence * 100) + '%' : ''})` : ''}`}
         </Text>
         <View style={[u.row, { gap: 6 }]}>

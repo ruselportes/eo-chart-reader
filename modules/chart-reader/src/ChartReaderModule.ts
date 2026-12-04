@@ -72,6 +72,10 @@ export type Trade = {
   /** The signal's verdict and confidence when you traded (null if there was none). */
   decision: 'TAKE' | 'SKIP' | null;
   confidence: number | null;
+  /** screen: seen on ExpertOption's chart · manual: logged with the panel button */
+  source: 'screen' | 'manual' | null;
+  /** screen: the result was read from ExpertOption's own result box */
+  resultSource: 'screen' | null;
 };
 
 declare class ChartReaderModule extends NativeModule<{
